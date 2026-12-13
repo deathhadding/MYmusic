@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -36,11 +37,24 @@ class PlayerService : MediaLibraryService() {
 
     private fun letter(s: Song) = s.title.firstOrNull()?.uppercaseChar()?.takeIf { it.isLetter() }?.toString() ?: "#"
 
+    // The last 50 songs played, newest first (kept on the phone)
+    private fun recents(): List<String> =
+        getSharedPreferences("recent", Context.MODE_PRIVATE).getString("l", "")!!.split("\n").filter { it.isNotEmpty() }
+
+    private fun remember(file: String) {
+        val list = (listOf(file) + recents().filter { it != file }).take(50)
+        getSharedPreferences("recent", Context.MODE_PRIVATE).edit().putString("l", list.joinToString("\n")).apply()
+    }
+
     private fun songsIn(id: String): List<Song> {
         val lib = library()
-        if (id.startsWith("az:")) return lib.songs.filter { letter(it) == id.drop(3) }.take(500)
         val byFile = lib.songs.associateBy { it.file }
-        return lib.playlists[id.removePrefix("list:")].orEmpty().mapNotNull { byFile[it] }.take(500)
+        return when {
+            id == "recent" -> recents().mapNotNull { byFile[it] }
+            id.startsWith("az:") -> lib.songs.filter { letter(it) == id.drop(3) }.take(500)
+            id.startsWith("artist:") -> lib.songs.filter { it.artist == id.drop(7) }.take(500)
+            else -> lib.playlists[id.removePrefix("list:")].orEmpty().mapNotNull { byFile[it] }.take(500)
+        }
     }
 
     private fun folder(id: String, title: String) = MediaItem.Builder().setMediaId(id)
@@ -49,8 +63,14 @@ class PlayerService : MediaLibraryService() {
     private fun item(id: String, s: Song) = MediaItem.Builder().setMediaId(id).setUri(Uri.parse(s.file))
         .setMediaMetadata(MediaMetadata.Builder().setTitle(s.title).setArtist(s.artist).setIsBrowsable(false).setIsPlayable(true).build()).build()
 
+    private fun shuffleItem() = MediaItem.Builder().setMediaId("shuffle")
+        .setMediaMetadata(MediaMetadata.Builder().setTitle("Shuffle all").setIsBrowsable(false).setIsPlayable(true).build()).build()
+
     private fun children(parent: String): List<MediaItem> = when (parent) {
-        "root" -> library().playlists.keys.map { folder("list:$it", it) } + folder("all", "All songs (A-Z)")
+        "root" -> listOf(shuffleItem(), folder("recent", "Recently played")) +
+            library().playlists.keys.map { folder("list:$it", it) } +
+            listOf(folder("artists", "Artists"), folder("all", "All songs (A-Z)"))
+        "artists" -> library().songs.map { it.artist }.distinct().sorted().take(500).map { folder("artist:$it", it) }
         "all" -> library().songs.map { letter(it) }.distinct().sorted().map { folder("az:$it", it) }
         else -> songsIn(parent).map { item("$parent|${it.file}", it) }
     }
@@ -71,10 +91,14 @@ class PlayerService : MediaLibraryService() {
             if (first != null && first.requestMetadata.mediaUri == null) {
                 // Request from the car: a tapped song or a spoken song name
                 val spoken = first.requestMetadata.searchQuery
-                val list = if (spoken != null) search(library().songs, spoken).ifEmpty { library().songs }.take(500)
-                    else songsIn(first.mediaId.substringBeforeLast('|'))
+                val id = first.mediaId
+                val list = when {
+                    spoken != null -> search(library().songs, spoken).ifEmpty { library().songs }.take(500)
+                    id == "shuffle" -> library().songs.shuffled().take(500)
+                    else -> songsIn(id.substringBeforeLast('|'))
+                }
                 items = list.map { item(it.file, it) }
-                start = list.indexOfFirst { it.file == first.mediaId.substringAfterLast('|') }.coerceAtLeast(0)
+                start = if (id == "shuffle") 0 else list.indexOfFirst { it.file == id.substringAfterLast('|') }.coerceAtLeast(0)
             }
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(items, start, startPositionMs))
         }
@@ -86,6 +110,11 @@ class PlayerService : MediaLibraryService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                mediaItem?.localConfiguration?.uri?.toString()?.let { remember(it) }
+            }
+        })
         session = MediaLibrarySession.Builder(this, player, callback).build()
     }
 
