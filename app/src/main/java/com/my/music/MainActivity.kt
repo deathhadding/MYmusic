@@ -173,6 +173,7 @@ fun time(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 @Composable
 fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int, back: Int, look: (Int, Int) -> Unit) {
     var glow by remember { mutableIntStateOf(prefs.getInt("glow", 0)) }
+    var fade by remember { mutableIntStateOf(prefs.getInt("fade", 4)) }
     var motion by remember { mutableStateOf(prefs.getBoolean("motion", true)) }
     var page by remember { mutableStateOf("Songs") }
     var full by remember { mutableStateOf(false) }
@@ -279,6 +280,12 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Beat", "Gentle", "Off").forEachIndexed { i, n ->
                         FilterChip(glow == i, { glow = i; prefs.edit().putInt("glow", i).apply() }, { Text(n) })
+                    }
+                }
+                Text("DJ fade between songs")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Off", 3 to "3 sec", 6 to "6 sec", 9 to "9 sec").forEach { (sec, n) ->
+                        FilterChip(fade == sec, { fade = sec; prefs.edit().putInt("fade", sec).apply() }, { Text(n) })
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {

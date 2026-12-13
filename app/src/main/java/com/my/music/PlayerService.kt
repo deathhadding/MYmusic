@@ -2,7 +2,10 @@ package com.my.music
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -26,6 +29,30 @@ import java.nio.ByteOrder
 // Plays music for the phone screen and for Android Auto
 class PlayerService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
+    private var exo: ExoPlayer? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val fader = object : Runnable {
+        override fun run() { applyFade(); handler.postDelayed(this, 100) }
+    }
+
+    // DJ fade: volume rises at the start of a song and falls at the end, so songs flow into each other
+    private fun applyFade() {
+        val p = exo ?: return
+        val secs = getSharedPreferences("look", Context.MODE_PRIVATE).getInt("fade", 4)
+        val dur = p.duration
+        if (secs <= 0 || !p.isPlaying || dur == C.TIME_UNSET || dur <= 0L) {
+            if (p.volume != 1f) p.volume = 1f
+            return
+        }
+        val fade = minOf(secs * 1000L, dur / 3).coerceAtLeast(1L)
+        val pos = p.currentPosition
+        var v = 1f
+        if (pos < fade) v = minOf(v, pos.toFloat() / fade)
+        val left = dur - pos
+        if (left < fade) v = minOf(v, left.toFloat() / fade)
+        v = v.coerceIn(0f, 1f)
+        p.volume = v * v
+    }
     private var cache: Library? = null
     private var stamp = 0L
 
@@ -110,6 +137,8 @@ class PlayerService : MediaLibraryService() {
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        exo = player
+        handler.post(fader)
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 mediaItem?.localConfiguration?.uri?.toString()?.let { remember(it) }
@@ -121,6 +150,8 @@ class PlayerService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
+        handler.removeCallbacks(fader)
+        exo = null
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()
