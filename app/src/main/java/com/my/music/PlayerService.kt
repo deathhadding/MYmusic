@@ -8,7 +8,10 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -32,7 +35,24 @@ class PlayerService : MediaLibraryService() {
     private var exo: ExoPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
     private val fader = object : Runnable {
-        override fun run() { applyFade(); handler.postDelayed(this, 100) }
+        override fun run() { applyFade(); applyFx(); handler.postDelayed(this, 100) }
+    }
+
+    // Slowed, reverb and bass boost are switched on the full-screen player and read from the saved settings here
+    private var lastFx = ""
+    private fun applyFx() {
+        val p = exo ?: return
+        val sp = getSharedPreferences("look", Context.MODE_PRIVATE)
+        Fx.dsp.reverb = sp.getBoolean("reverb", false)
+        Fx.dsp.bass = sp.getBoolean("bass", false)
+        val slow = sp.getBoolean("slow", false)
+        val speed = (sp.getInt("speed", 85) / 100f).coerceIn(0.5f, 1f)
+        val deep = sp.getBoolean("deep", true)
+        val key = "$slow $speed $deep"
+        if (key == lastFx) return
+        lastFx = key
+        val rate = if (slow) speed else 1f
+        p.setPlaybackParameters(PlaybackParameters(rate, if (slow && deep) rate else 1f))
     }
 
     // DJ fade: volume rises at the start of a song and falls at the end, so songs flow into each other
@@ -158,12 +178,40 @@ class PlayerService : MediaLibraryService() {
     }
 }
 
+// Adds reverb and bass boost to the sound when they are switched on
+class FxProcessor : BaseAudioProcessor() {
+    private var channels = 2
+    private val frame = FloatArray(2)
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount !in 1..2) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        channels = inputAudioFormat.channelCount
+        Fx.dsp.setup(inputAudioFormat.sampleRate, channels)
+        return inputAudioFormat
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val frames = inputBuffer.remaining() / (2 * channels)
+        val out = replaceOutputBuffer(frames * 2 * channels)
+        val input = inputBuffer.order(ByteOrder.nativeOrder())
+        for (f in 0 until frames) {
+            for (c in 0 until channels) frame[c] = input.getShort() / 32768f
+            Fx.dsp.processFrame(frame)
+            for (c in 0 until channels) out.putShort((frame[c].coerceIn(-1f, 1f) * 32767f).toInt().toShort())
+        }
+        input.position(input.limit())
+        out.flip()
+    }
+}
+
 // Loudness of the music this app is playing (no microphone), used by the glow
 object Beat { @Volatile var level = 0f }
 
 class BeatRenderers(context: Context) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-        DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(TeeAudioProcessor(object : TeeAudioProcessor.AudioBufferSink {
+        DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf<AudioProcessor>(FxProcessor(), TeeAudioProcessor(object : TeeAudioProcessor.AudioBufferSink {
             override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {}
             override fun handleBuffer(buffer: ByteBuffer) {
                 val s = buffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder()).asShortBuffer()

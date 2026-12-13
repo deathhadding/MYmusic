@@ -174,6 +174,11 @@ fun time(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int, back: Int, look: (Int, Int) -> Unit) {
     var glow by remember { mutableIntStateOf(prefs.getInt("glow", 0)) }
     var fade by remember { mutableIntStateOf(prefs.getInt("fade", 4)) }
+    var slow by remember { mutableStateOf(prefs.getBoolean("slow", false)) }
+    var speed by remember { mutableIntStateOf(prefs.getInt("speed", 85)) }
+    var deep by remember { mutableStateOf(prefs.getBoolean("deep", true)) }
+    var reverb by remember { mutableStateOf(prefs.getBoolean("reverb", false)) }
+    var bass by remember { mutableStateOf(prefs.getBoolean("bass", false)) }
     var motion by remember { mutableStateOf(prefs.getBoolean("motion", true)) }
     var page by remember { mutableStateOf("Songs") }
     var full by remember { mutableStateOf(false) }
@@ -256,6 +261,16 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
             FilterChip(shuffle, { c.shuffleModeEnabled = !shuffle; tick++ }, { Text("Shuffle") })
             FilterChip(repeat != Player.REPEAT_MODE_OFF, { c.repeatMode = (repeat + 1) % 3; tick++ },
                 { Text(if (repeat == Player.REPEAT_MODE_ONE) "Repeat one" else "Repeat all") })
+        }
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+            FilterChip(slow, { slow = !slow; prefs.edit().putBoolean("slow", slow).apply() }, { Text("Slowed") })
+            FilterChip(reverb, { reverb = !reverb; prefs.edit().putBoolean("reverb", reverb).apply() }, { Text("Reverb") })
+            FilterChip(bass, { bass = !bass; prefs.edit().putBoolean("bass", bass).apply() }, { Text("Bass boost") })
+        }
+        if (slow) {
+            Text("Speed $speed%")
+            Slider(speed.toFloat(), { speed = it.toInt(); prefs.edit().putInt("speed", speed).apply() }, valueRange = 60f..95f)
+            FilterChip(deep, { deep = !deep; prefs.edit().putBoolean("deep", deep).apply() }, { Text("Deeper pitch") })
         }
     }
 
