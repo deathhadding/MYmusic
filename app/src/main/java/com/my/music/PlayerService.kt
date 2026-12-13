@@ -105,3 +105,13 @@ class BeatRenderers(context: Context) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
         DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(TeeAudioProcessor(object : TeeAudioProcessor.AudioBufferSink {
             override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {}
+            override fun handleBuffer(buffer: ByteBuffer) {
+                val s = buffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder()).asShortBuffer()
+                var sum = 0f
+                var n = 0
+                var i = 0
+                while (i < s.limit()) { val v = s.get(i) / 32768f; sum += v * v; n++; i += 8 }
+                if (n > 0) Beat.level = kotlin.math.sqrt(sum / n)
+            }
+        }))).build()
+}
