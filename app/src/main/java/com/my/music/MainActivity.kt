@@ -309,6 +309,8 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 }
                 Picker("Accent colour", accent) { look(it, back) }
                 Picker("Background colour", back) { look(accent, it) }
+            } else if (page == "DJ Studio") {
+                DJStudioScreen(lib)
             } else {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
                 if (page == "Playlists") LazyRow {
@@ -349,7 +351,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
             }
         }
         NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-            listOf("Songs" to "\u266B", "For You" to "\u2605", "Playlists" to "\u2630", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
+            listOf("Songs" to "\u266B", "For You" to "\u2605", "Playlists" to "\u2630", "DJ Studio" to "\uD83C\uDFA7", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
                 NavigationBarItem(page == name, {
                     page = name
                     tab = if (name == "Playlists") "Liked" else "All"
