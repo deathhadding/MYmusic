@@ -3,7 +3,20 @@ package com.my.music
 import android.content.ComponentName
 import android.os.Bundle
 import android.widget.Toast
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.animation.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
+import kotlin.math.cos
+import kotlin.math.sin
 import android.media.MediaMetadataRetriever
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
@@ -11,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.sp
@@ -45,17 +57,19 @@ class MainActivity : ComponentActivity() {
         val lib = Library(applicationContext)
         val prefs = getSharedPreferences("look", MODE_PRIVATE)
         setContent {
-            var accent by remember { mutableIntStateOf(prefs.getInt("accent", 0)) }
-            var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
-            val c = accents[accent]
-            val scheme = if (dark) darkColorScheme(primary = c, onPrimary = Color.Black, secondaryContainer = c.copy(alpha = .35f))
-                else lightColorScheme(primary = c, onPrimary = Color.Black, secondaryContainer = c.copy(alpha = .35f))
+            var accent by remember { mutableIntStateOf(prefs.getInt("accentColor", 0xFFFF8A3D.toInt())) }
+            var back by remember { mutableIntStateOf(prefs.getInt("backColor", 0xFF101014.toInt())) }
+            val a = Color(accent)
+            val bg = Color(back)
+            val base = if (bg.luminance() < .4f) darkColorScheme() else lightColorScheme()
+            val scheme = base.copy(primary = a, onPrimary = if (a.luminance() < .4f) Color.White else Color.Black,
+                secondaryContainer = a.copy(alpha = .35f), background = bg, surface = bg)
             MaterialTheme(scheme) {
                 Surface(Modifier.fillMaxSize()) {
-                    App(lib, player, accent, dark) { a, d ->
-                        accent = a
-                        dark = d
-                        prefs.edit().putInt("accent", a).putBoolean("dark", d).apply()
+                    App(lib, player, prefs, accent, back) { x, y ->
+                        accent = x
+                        back = y
+                        prefs.edit().putInt("accentColor", x).putInt("backColor", y).apply()
                     }
                 }
             }
@@ -75,36 +89,91 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-val accents = listOf(Color(0xFFFF8A3D), Color(0xFF4FC3F7), Color(0xFFB39DFF), Color(0xFFFF6F91), Color(0xFFFFD54F), Color(0xFF80CBC4))
+suspend fun loadArt(c: Context, uri: String, size: Int): Bitmap? = withContext(Dispatchers.IO) {
+    runCatching {
+        val m = MediaMetadataRetriever()
+        val bytes = try { m.setDataSource(c, Uri.parse(uri)); m.embeddedPicture } finally { m.release() }
+        bytes?.let {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(it, 0, it.size, o)
+            o.inSampleSize = (o.outWidth / size).coerceAtLeast(1)
+            o.inJustDecodeBounds = false
+            BitmapFactory.decodeByteArray(it, 0, it.size, o)
+        }
+    }.getOrNull()
+}
 
 @Composable
-fun Art(path: String?, modifier: Modifier, size: Int) {
-    val image by produceState<ImageBitmap?>(null, path) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                val m = MediaMetadataRetriever()
-                val bytes = try { m.setDataSource(path); m.embeddedPicture } finally { m.release() }
-                bytes?.let {
-                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(it, 0, it.size, o)
-                    o.inSampleSize = (o.outWidth / size).coerceAtLeast(1)
-                    o.inJustDecodeBounds = false
-                    BitmapFactory.decodeByteArray(it, 0, it.size, o)?.asImageBitmap()
-                }
-            }.getOrNull()
-        }
-    }
-    Box(modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer), Alignment.Center) {
+fun Art(uri: String, modifier: Modifier, size: Int, round: Boolean = false) {
+    val context = LocalContext.current
+    val image by produceState<Bitmap?>(null, uri) { value = loadArt(context, uri, size) }
+    Box(modifier.clip(if (round) CircleShape else RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.secondaryContainer), Alignment.Center) {
         val shown = image
         if (shown == null) Text("\u266A", fontSize = 24.sp)
-        else Image(shown, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Image(shown.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    }
+}
+
+// Live glow behind the player. mode: 0 beat, 1 gentle, 2 off
+@Composable
+fun Glow(uri: String, playing: Boolean, mode: Int) {
+    if (mode == 2) return
+    val context = LocalContext.current
+    val fallback = MaterialTheme.colorScheme.primary
+    val color by produceState(fallback, uri, fallback) {
+        val art = loadArt(context, uri, 64)
+        value = if (art == null) fallback else Color(Bitmap.createScaledBitmap(art, 1, 1, true).getPixel(0, 0))
+    }
+    var time by remember { mutableFloatStateOf(0f) }
+    var level by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing, mode) {
+        while (playing) withFrameNanos {
+            time = (it / 1_000_000 % 1_000_000) / 1000f
+            val target = if (mode == 0) (Beat.level * 3).coerceAtMost(1f) else .3f + .2f * sin(time * 1.5f)
+            level += (target - level) * .2f
+        }
+        level = 0f
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        val centre = Offset(size.width * (.5f + .2f * sin(time * .6f)), size.height * (.3f + .08f * cos(time * .8f)))
+        val radius = size.width * (.8f + .5f * level)
+        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = .35f + .45f * level), Color.Transparent), centre, radius), radius, centre)
+    }
+}
+
+@Composable
+fun Bars(moving: Boolean) {
+    var t by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(moving) { while (moving) withFrameNanos { t = (it / 1_000_000 % 1_000_000) / 150f } }
+    val color = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.size(20.dp)) {
+        repeat(3) { i ->
+            val h = size.height * (.3f + .7f * kotlin.math.abs(sin(t + i * 2f)))
+            drawRect(color, Offset(i * size.width / 3, size.height - h), Size(size.width / 4, h))
+        }
+    }
+}
+
+@Composable
+fun Picker(label: String, value: Int, set: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Box(Modifier.size(36.dp).clip(CircleShape).background(Color(value)).border(1.dp, Color.Gray, CircleShape))
+    }
+    listOf(16 to "R", 8 to "G", 0 to "B").forEach { (shift, name) ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, Modifier.width(20.dp))
+            Slider(((value shr shift) and 255).toFloat(), { set((value and (255 shl shift).inv()) or (it.toInt() shl shift)) }, valueRange = 0f..255f)
+        }
     }
 }
 
 fun time(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
 
 @Composable
-fun App(lib: Library, p: MediaController?, accent: Int, dark: Boolean, look: (Int, Boolean) -> Unit) {
+fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int, back: Int, look: (Int, Int) -> Unit) {
+    var glow by remember { mutableIntStateOf(prefs.getInt("glow", 0)) }
+    var motion by remember { mutableStateOf(prefs.getBoolean("motion", true)) }
     var page by remember { mutableStateOf("Songs") }
     var full by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -134,22 +203,32 @@ fun App(lib: Library, p: MediaController?, accent: Int, dark: Boolean, look: (In
     }
     LaunchedEffect(p) { while (true) { tick++; delay(500) } }
 
-    val shown = remember(version, tab, query) {
-        val base = if (tab == "All") lib.songs else {
-            val m = lib.songs.associateBy { it.file }
-            lib.playlists[tab].orEmpty().mapNotNull { m[it] }
+    val shown = remember(version, tab, query, page) {
+        val byFile = lib.songs.associateBy { it.file }
+        val base = when (page) {
+            "For You" -> {
+                val liked = lib.playlists["Liked"].orEmpty().toSet()
+                fun plays(s: Song) = prefs.getInt("plays:" + s.file, 0)
+                val taste = lib.songs.groupBy { it.artist }.filterKeys { it != "Unknown artist" }
+                    .mapValues { (_, l) -> l.sumOf { plays(it) + if (it.file in liked) 3 else 0 } }
+                lib.songs.map { it to (taste[it.artist] ?: 0) * 1.0 - plays(it) + Math.random() * 3 }
+                    .sortedByDescending { it.second }.take(50).map { it.first }
+            }
+            "Playlists" -> lib.playlists[tab].orEmpty().mapNotNull { byFile[it] }
+            else -> lib.songs
         }
-        base.filter { it.title.contains(query, true) || it.artist.contains(query, true) }
+        search(base, query)
     }
 
     fun play(start: Int) {
         p ?: return
-        p.setMediaItems(shown.map {
+        val from = (start - 100).coerceAtLeast(0)
+        p.setMediaItems(shown.subList(from, minOf(shown.size, from + 500)).map {
             MediaItem.Builder().setMediaId(it.file)
                 .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(lib.uri(it)).build())
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).build())
                 .build()
-        }, start, 0L)
+        }, start - from, 0L)
         p.prepare()
         p.play()
     }
@@ -182,37 +261,32 @@ fun App(lib: Library, p: MediaController?, accent: Int, dark: Boolean, look: (In
     val t = tick
     val current = p?.currentMediaItem?.mediaId?.let { id -> lib.songs.find { it.file == id } }
     val playingNow = t >= 0 && p?.isPlaying == true
+    LaunchedEffect(current?.file) {
+        current?.let { prefs.edit().putInt("plays:" + it.file, prefs.getInt("plays:" + it.file, 0) + 1).apply() }
+    }
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playingNow, motion, full) { while (playingNow && motion && full) withFrameNanos { angle = (it / 1_000_000 % 12000) * .03f } }
 
-    if (full && p != null && current != null) {
-        BackHandler { full = false }
-        Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            TextButton({ full = false }, Modifier.align(Alignment.Start)) { Text("\u2304 Close") }
-            Art(lib.uri(current).path, Modifier.fillMaxWidth(.85f).aspectRatio(1f), 800)
-            Spacer(Modifier.height(20.dp))
-            Text(current.title, fontSize = 22.sp, maxLines = 2)
-            Text(current.artist, maxLines = 1)
-            TextButton({ adding = current }) { Text("\u2661 Like or add to playlist") }
-            Controls(p)
-        }
-    } else Column(Modifier.safeDrawingPadding()) {
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.safeDrawingPadding()) {
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(page, fontSize = 28.sp, modifier = Modifier.padding(vertical = 8.dp))
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (page == "Settings") {
-                Text("Accent colour")
-                Row(Modifier.padding(vertical = 12.dp), Arrangement.spacedBy(12.dp)) {
-                    accents.forEachIndexed { i, c ->
-                        Box(Modifier.size(42.dp).clip(CircleShape).background(c).clickable { look(i, dark) }, Alignment.Center) {
-                            if (i == accent) Text("\u2713", color = Color.Black)
-                        }
+            if (page == "Settings") Column(Modifier.verticalScroll(rememberScrollState())) {
+                Button({ folder.launch(null) }) { Text("Import music") }
+                Button({ csv.launch(arrayOf("*/*")) }) { Text("Import playlist CSV") }
+                Text("Ambient glow")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Beat", "Gentle", "Off").forEachIndexed { i, n ->
+                        FilterChip(glow == i, { glow = i; prefs.edit().putInt("glow", i).apply() }, { Text(n) })
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Dark mode", Modifier.weight(1f))
-                    Switch(dark, { look(accent, it) })
+                    Text("Animations", Modifier.weight(1f))
+                    Switch(motion, { motion = it; prefs.edit().putBoolean("motion", it).apply() })
                 }
-                Button({ folder.launch(null) }) { Text("Import music") }
-                Button({ csv.launch(arrayOf("*/*")) }) { Text("Import playlist CSV") }
+                Picker("Accent colour", accent) { look(it, back) }
+                Picker("Background colour", back) { look(accent, it) }
             } else {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
                 if (page == "Playlists") LazyRow {
@@ -220,36 +294,66 @@ fun App(lib: Library, p: MediaController?, accent: Int, dark: Boolean, look: (In
                         FilterChip(tab == name, { tab = name }, { Text(name) }, Modifier.padding(end = 6.dp))
                     }
                 }
-                if (shown.isEmpty()) Text("Nothing here yet. Import music from Settings.", Modifier.padding(16.dp))
+                if (shown.isEmpty()) Text("Nothing found.", Modifier.padding(16.dp))
+                val gone = if (page == "Playlists") lib.missing[tab].orEmpty() else emptyList()
                 LazyColumn {
                     items(shown.size, key = { shown[it].file }) { i ->
                         val s = shown[i]
                         ListItem(
-                            leadingContent = { Art(lib.uri(s).path, Modifier.size(52.dp), 120) },
+                            leadingContent = { Art(lib.uri(s).toString(), Modifier.size(52.dp), 120) },
                             headlineContent = { Text(s.title, maxLines = 1, color = if (s.file == current?.file) MaterialTheme.colorScheme.primary else Color.Unspecified) },
                             supportingContent = { Text(s.artist, maxLines = 1) },
-                            trailingContent = { TextButton({ adding = s }) { Text("+", fontSize = 22.sp) } },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (s.file == current?.file) Bars(motion && playingNow)
+                                    TextButton({ adding = s }) { Text("+", fontSize = 22.sp) }
+                                }
+                            },
                             modifier = Modifier.clickable { play(i) })
+                    }
+                    if (gone.isNotEmpty()) {
+                        item { Text("Missing songs (${gone.size})", fontSize = 20.sp, modifier = Modifier.padding(12.dp)) }
+                        items(gone) { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
                     }
                 }
             }
         }
         if (p != null && current != null) Card(Modifier.fillMaxWidth().padding(8.dp).clickable { full = true }) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Art(lib.uri(current).path, Modifier.size(48.dp), 120)
+                Art(lib.uri(current).toString(), Modifier.size(48.dp), 120)
                 Text(current.title, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1)
                 TextButton({ if (p.isPlaying) p.pause() else p.play(); tick++ }) { Text(if (playingNow) "\u275A\u275A" else "\u25B6\uFE0E", fontSize = 22.sp) }
                 TextButton({ p.seekToNext() }) { Text("\u23ED\uFE0E", fontSize = 22.sp) }
             }
         }
-        NavigationBar {
-            listOf("Songs" to "\u266B", "Playlists" to "\u2630", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
+        NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
+            listOf("Songs" to "\u266B", "For You" to "\u2605", "Playlists" to "\u2630", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
                 NavigationBarItem(page == name, {
                     page = name
                     tab = if (name == "Playlists") "Liked" else "All"
                 }, { Text(icon, fontSize = 20.sp) }, label = { Text(name) })
             }
         }
+    }
+
+    AnimatedVisibility(full && current != null,
+        enter = if (motion) slideInVertically { it } else EnterTransition.None,
+        exit = if (motion) slideOutVertically { it } else ExitTransition.None) {
+        val song = current
+        if (p != null && song != null) Surface(Modifier.fillMaxSize()) {
+            BackHandler { full = false }
+            Glow(lib.uri(song).toString(), playingNow, glow)
+            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                TextButton({ full = false }, Modifier.align(Alignment.Start)) { Text("\u2304 Close") }
+                Art(lib.uri(song).toString(), Modifier.fillMaxWidth(.8f).aspectRatio(1f).graphicsLayer { rotationZ = if (motion) angle else 0f }, 800, motion)
+                Spacer(Modifier.height(20.dp))
+                Text(song.title, fontSize = 22.sp, maxLines = 2)
+                Text(song.artist, maxLines = 1)
+                TextButton({ adding = song }) { Text("\u2661 Like or add to playlist") }
+                Controls(p)
+            }
+        }
+    }
     }
 
     adding?.let { song ->
