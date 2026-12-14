@@ -71,12 +71,13 @@ class MainActivity : ComponentActivity() {
             var back by remember { mutableIntStateOf(prefs.getInt("backColor", 0xFF101014.toInt())) }
             val a = Color(accent)
             val bg = Color(back)
+            var showSplash by remember { mutableStateOf(true) }
             val base = if (bg.luminance() < .4f) darkColorScheme() else lightColorScheme()
             val scheme = base.copy(primary = a, onPrimary = if (a.luminance() < .4f) Color.White else Color.Black,
                 secondaryContainer = a.copy(alpha = .35f), background = bg, surface = bg)
             MaterialTheme(scheme) {
                 Surface(Modifier.fillMaxSize()) {
-                    App(lib, player, prefs, accent, back) { x, y ->
+                    if (showSplash) Splash { showSplash = false } else App(lib, player, prefs, accent, back) { x, y ->
                         accent = x
                         back = y
                         prefs.edit().putInt("accentColor", x).putInt("backColor", y).apply()
@@ -207,6 +208,8 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
     var selecting by remember { mutableStateOf(false) }
     val picked = remember { mutableStateListOf<String>() }
     var bulkAdd by remember { mutableStateOf(false) }
+    var libKind by remember { mutableStateOf("Playlists") }
+    var openName by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf<Song?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -330,7 +333,10 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 Picker("Accent colour", accent) { look(it, back) }
                 Picker("Background colour", back) { look(accent, it) }
             } else if (page == "DJ Studio") {
+            } else if (page == "Playlists" && openName == null) {
+                LibraryView(lib, version, libKind, { libKind = it }) { name -> openName = name; tab = name }
             } else {
+                if (page == "Playlists") TextButton({ openName = null }) { Text("< Library") }
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
                 if (page == "Playlists") LazyRow {
                     items((lib.playlists.keys.toList() + lib.songs.map { it.artist }.distinct().filter { it != "Unknown artist" }.sorted()).distinct().also { version }) { name ->
@@ -382,6 +388,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
             listOf("Songs" to "\u266B", "For You" to "\u2605", "Playlists" to "\u2630", "DJ Studio" to "\uD83C\uDFA7", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
                 NavigationBarItem(page == name, {
                     page = name
+                    openName = null
                     tab = if (name == "Playlists") "Liked" else "All"
                 }, { Text(icon, fontSize = 20.sp) }, label = { Text(name) })
             }
@@ -465,5 +472,36 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 }
             },
             confirmButton = { TextButton({ if (newName.isNotBlank() && newName != "All") { add(newName); newName = "" } }) { Text("Create") } })
+    }
+}
+
+// Step 1: the Library screen, with chips, square covers and "Playlist • N songs" lines
+@Composable
+fun LibraryView(lib: Library, version: Int, kind: String, onKind: (String) -> Unit, onOpen: (String) -> Unit) {
+    val names = remember(version, kind) {
+        if (kind == "Playlists") lib.playlists.keys.toList()
+        else lib.songs.map { it.artist }.distinct().filter { it != "Unknown artist" }.sorted()
+    }
+    Column(Modifier.fillMaxSize()) {
+        Text("Your Library", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Playlists", "Artists").forEach { k ->
+                FilterChip(kind == k, { onKind(k) }, { Text(k) })
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        LazyColumn {
+            items(names) { name ->
+                val songs = if (kind == "Playlists") lib.playlists[name].orEmpty().mapNotNull { f -> lib.songs.find { it.file == f } }
+                    else lib.songs.filter { it.artist == name }
+                Row(Modifier.fillMaxWidth().clickable { onOpen(name) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Art(if (songs.isNotEmpty()) lib.uri(songs.first()).toString() else "", Modifier.size(56.dp), 120)
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(name, maxLines = 1, fontSize = 16.sp)
+                        Text("${if (kind == "Playlists") "Playlist" else "Artist"} \u2022 ${songs.size} songs", maxLines = 1, fontSize = 13.sp, color = Color(0xFF9A9AA8))
+                    }
+                }
+            }
+        }
     }
 }
