@@ -19,6 +19,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 import android.media.MediaMetadataRetriever
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +61,9 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        window.attributes = window.attributes.also { it.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         val lib = Library(applicationContext)
         val prefs = getSharedPreferences("look", MODE_PRIVATE)
         setContent {
@@ -234,7 +239,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 lib.songs.map { it to (taste[it.artist] ?: 0) * 1.0 - plays(it) + Math.random() * 3 }
                     .sortedByDescending { it.second }.take(50).map { it.first }
             }
-            "Playlists" -> lib.playlists[tab].orEmpty().mapNotNull { byFile[it] }
+            "Playlists" -> (lib.playlists[tab] ?: lib.songs.filter { it.artist == tab }.map { it.file }).mapNotNull { byFile[it] }
             else -> lib.songs
         }
         search(base, query)
@@ -260,34 +265,32 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
         val playing = c.isPlaying
         val shuffle = c.shuffleModeEnabled
         val repeat = c.repeatMode
-        Slider(now.toFloat().coerceIn(0f, length.toFloat()), { c.seekTo(it.toLong()); tick++ }, valueRange = 0f..length.toFloat())
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(time(now)); Text(time(length)) }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-            TextButton({ c.seekBack(); tick++ }) { Text("-5s") }
-            TextButton({ c.seekToPrevious() }) { Text("\u23EE\uFE0E", fontSize = 32.sp) }
-            Button({ if (playing) c.pause() else c.play(); tick++ }, Modifier.size(84.dp), contentPadding = PaddingValues(0.dp)) {
-                Text(if (playing) "\u275A\u275A" else "\u25B6\uFE0E", fontSize = 30.sp)
-            }
-            TextButton({ c.seekToNext() }) { Text("\u23ED\uFE0E", fontSize = 32.sp) }
-            TextButton({ c.seekForward(); tick++ }) { Text("+15s") }
-        }
         var rv by remember { mutableFloatStateOf(Reverb.level) }
-        Text("Reverb ${Math.round(rv * 100)}%")
-        Slider(rv, { rv = it; Reverb.level = it }, valueRange = 0f..1f)
+        Slider(now.toFloat().coerceIn(0f, length.toFloat()), { c.seekTo(it.toLong()); tick++ }, Modifier.fillMaxWidth(), valueRange = 0f..length.toFloat(),
+            colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary))
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(time(now), fontSize = 12.sp); Text(time(length), fontSize = 12.sp) }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
+            TextButton({ c.seekBack(); tick++ }) { Text("-5", fontSize = 16.sp) }
+            TextButton({ c.seekToPrevious() }) { Text("\u23EE\uFE0E", fontSize = 26.sp) }
+            Button({ if (playing) c.pause() else c.play(); tick++ }, Modifier.size(78.dp), shape = CircleShape, contentPadding = PaddingValues(0.dp)) {
+                Text(if (playing) "\u275A\u275A" else "\u25B6\uFE0E", fontSize = 26.sp)
+            }
+            TextButton({ c.seekToNext() }) { Text("\u23ED\uFE0E", fontSize = 26.sp) }
+            TextButton({ c.seekForward(); tick++ }) { Text("+15", fontSize = 16.sp) }
+        }
+        Spacer(Modifier.height(18.dp))
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0x22FFFFFF))) {
+            Column(Modifier.padding(14.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text("Reverb"); Text("${Math.round(rv * 100)}%") }
+                Slider(rv, { rv = it; Reverb.level = it }, valueRange = 0f..1f)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
             FilterChip(shuffle, { c.shuffleModeEnabled = !shuffle; tick++ }, { Text("Shuffle") })
             FilterChip(repeat != Player.REPEAT_MODE_OFF, { c.repeatMode = (repeat + 1) % 3; tick++ },
                 { Text(if (repeat == Player.REPEAT_MODE_ONE) "Repeat one" else "Repeat all") })
-        }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
-            FilterChip(slow, { slow = !slow; prefs.edit().putBoolean("slow", slow).apply() }, { Text("Slowed") })
-            FilterChip(reverb, { reverb = !reverb; prefs.edit().putBoolean("reverb", reverb).apply() }, { Text("Reverb") })
-            FilterChip(bass, { bass = !bass; prefs.edit().putBoolean("bass", bass).apply() }, { Text("Bass boost") })
-        }
-        if (slow) {
-            Text("Speed $speed%")
-            Slider(speed.toFloat(), { speed = it.toInt(); prefs.edit().putInt("speed", speed).apply() }, valueRange = 60f..95f)
-            FilterChip(deep, { deep = !deep; prefs.edit().putBoolean("deep", deep).apply() }, { Text("Deeper pitch") })
         }
     }
 
@@ -327,11 +330,10 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 Picker("Accent colour", accent) { look(it, back) }
                 Picker("Background colour", back) { look(accent, it) }
             } else if (page == "DJ Studio") {
-                DJStudioScreen(lib)
             } else {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
                 if (page == "Playlists") LazyRow {
-                    items(lib.playlists.keys.toList().also { version }) { name ->
+                    items((lib.playlists.keys.toList() + lib.songs.map { it.artist }.distinct().filter { it != "Unknown artist" }.sorted()).distinct().also { version }) { name ->
                         FilterChip(tab == name, { tab = name }, { Text(name) }, Modifier.padding(end = 6.dp))
                     }
                 }
@@ -390,19 +392,29 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
         enter = if (motion) slideInVertically { it } else EnterTransition.None,
         exit = if (motion) slideOutVertically { it } else ExitTransition.None) {
         val song = current
-        if (p != null && song != null) Surface(Modifier.fillMaxSize()) {
+        if (p != null && song != null) Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B10)) {
             BackHandler { full = false }
             Glow(lib.uri(song).toString(), playingNow, glow)
-            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                TextButton({ full = false }, Modifier.align(Alignment.Start)) { Text("\u2304 Close") }
-                Art(lib.uri(song).toString(), Modifier.fillMaxWidth(.8f).aspectRatio(1f).graphicsLayer { rotationZ = if (motion) angle else 0f }, 800, motion)
-                Spacer(Modifier.height(20.dp))
-                Text(song.title, fontSize = 22.sp, maxLines = 2)
-                Text(song.artist, maxLines = 1)
-                TextButton({ adding = song }) { Text("\u2661 Like or add to playlist") }
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ full = false }) { Text("\u2304 Close", color = MaterialTheme.colorScheme.primary) }
+                    Spacer(Modifier.weight(1f))
+                    TextButton({ adding = song }) { Text("\u2661 Playlist", color = MaterialTheme.colorScheme.primary) }
+                }
+                Spacer(Modifier.weight(.4f))
+                Art(lib.uri(song).toString(), Modifier.fillMaxWidth(.7f).aspectRatio(1f).graphicsLayer { rotationZ = if (motion) angle else 0f }, 800, motion)
+                Spacer(Modifier.height(22.dp))
+                Text(song.title, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song.artist, color = Color(0xFF9A9AA8), maxLines = 1)
+                Spacer(Modifier.weight(.6f))
                 Controls(p)
+                Spacer(Modifier.height(8.dp))
             }
         }
+    }
+    // DJ Studio covers the whole screen, including the bottom bar
+    if (page == "DJ Studio") Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B10)) {
+        DJStudioScreen(lib) { page = "Songs"; tab = "All" }
     }
     }
 

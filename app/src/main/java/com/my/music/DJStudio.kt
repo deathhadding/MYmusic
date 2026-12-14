@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import android.view.WindowManager
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -205,7 +206,7 @@ private fun clock(ms: Long): String {
 }
 
 @Composable
-fun DJStudioScreen(lib: Library) {
+fun DJStudioScreen(lib: Library, onExit: () -> Unit = {}) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(true) }
     val a = remember { Deck(context) }
@@ -245,17 +246,8 @@ fun DJStudioScreen(lib: Library) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
-    Dialog({ if (picking != null) picking = null else open = false }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val view = LocalView.current
-        SideEffect {
-            val window = (view.parent as DialogWindowProvider).window
-            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            window.attributes = window.attributes.also { it.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
-            WindowCompat.getInsetsController(window, view).apply {
-                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                hide(WindowInsetsCompat.Type.systemBars())
-            }
-        }
+    BackHandler { if (picking != null) picking = null else onExit() }
+    Box(Modifier.fillMaxSize()) {
         Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0B10), contentColor = Color.White) {
             val choosing = picking
             if (choosing != null) Column(Modifier.padding(16.dp)) {
@@ -282,7 +274,7 @@ fun DJStudioScreen(lib: Library) {
                     FxColumn(b, pink, Modifier.width(92.dp))
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ open = false }) { Text("Exit") }
+                    TextButton({ onExit() }) { Text("Exit") }
                     Text("A")
                     Slider(cross, { cross = it }, Modifier.weight(1f).padding(horizontal = 6.dp))
                     Text("B")
