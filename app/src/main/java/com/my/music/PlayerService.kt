@@ -5,8 +5,6 @@ import android.media.audiofx.EnvironmentalReverb
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -79,7 +77,6 @@ class PlayerService : MediaLibraryService() {
     private var cache: Library? = null
     private var stamp = 0L
     private var reverbFx: EnvironmentalReverb? = null
-    private val handler = Handler(Looper.getMainLooper())
     private val applyReverb = object : Runnable {
         override fun run() {
             reverbFx?.let { it.reverbLevel = (Reverb.level * 2000).toInt().toShort(); it.enabled = Reverb.level > 0.01f }
