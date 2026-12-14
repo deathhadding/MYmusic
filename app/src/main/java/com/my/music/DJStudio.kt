@@ -8,12 +8,17 @@ import android.media.AudioManager
 import android.net.Uri
 import android.view.ViewGroup
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -148,6 +153,7 @@ class Deck(context: Context) {
     var song by mutableStateOf<Song?>(null)
     var playing by mutableStateOf(false)
     var speed by mutableFloatStateOf(1f)
+    var level by mutableFloatStateOf(1f)
     var pads by mutableStateOf(setOf<String>())
     var eq by mutableStateOf(listOf(1f, 1f, 1f))
     var loop by mutableStateOf<Long?>(null)
@@ -180,6 +186,14 @@ class Deck(context: Context) {
     }
 }
 
+private val cyan = Color(0xFF29D3FF)
+private val pink = Color(0xFFFF4FA3)
+
+private fun clock(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
 @Composable
 fun DJStudioScreen(lib: Library) {
     val context = LocalContext.current
@@ -191,9 +205,9 @@ fun DJStudioScreen(lib: Library) {
     var picking by remember { mutableStateOf<Deck?>(null) }
     var query by remember { mutableStateOf("") }
     DisposableEffect(Unit) { onDispose { a.player.release(); b.player.release() } }
-    LaunchedEffect(cross, master) {
-        a.player.volume = master * min(1f, 2 * (1 - cross))
-        b.player.volume = master * min(1f, 2 * cross)
+    LaunchedEffect(cross, master, a.level, b.level) {
+        a.player.volume = master * a.level * min(1f, 2 * (1 - cross))
+        b.player.volume = master * b.level * min(1f, 2 * cross)
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -208,7 +222,6 @@ fun DJStudioScreen(lib: Library) {
     DisposableEffect(Unit) {
         val activity = context as Activity
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        // Pauses the normal music player while mixing
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).build()
         audio.requestAudioFocus(focus)
@@ -240,16 +253,26 @@ fun DJStudioScreen(lib: Library) {
                 LazyColumn {
                     items(found) { s -> Text("${s.title}  •  ${s.artist}", Modifier.fillMaxWidth().clickable { choosing.load(s); picking = null }.padding(12.dp), maxLines = 1) }
                 }
-            } else Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                Row(Modifier.weight(1f), Arrangement.spacedBy(10.dp)) {
-                    DeckView("A", a, Color(0xFF29D3FF), Modifier.weight(1f)) { picking = a }
-                    DeckView("B", b, Color(0xFFFF4FA3), Modifier.weight(1f)) { picking = b }
+            } else Column(Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FxColumn(a, cyan, Modifier.width(92.dp))
+                    DeckColumn("A", a, cyan, Modifier.weight(1f)) { picking = a }
+                    Column(Modifier.width(200.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("EQ", fontSize = 10.sp)
+                        Row(Modifier.weight(1f)) {
+                            EqGroup("A", a, cyan, Modifier.weight(1f))
+                            EqGroup("B", b, pink, Modifier.weight(1f))
+                        }
+                    }
+                    DeckColumn("B", b, pink, Modifier.weight(1f)) { picking = b }
+                    FxColumn(b, pink, Modifier.width(92.dp))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton({ open = false }) { Text("Exit") }
                     Text("A")
-                    Slider(cross, { cross = it }, Modifier.weight(2f).padding(horizontal = 6.dp))
-                    Text("B    Vol")
+                    Slider(cross, { cross = it }, Modifier.weight(1f).padding(horizontal = 6.dp))
+                    Text("B")
+                    Text("  Master")
                     Slider(master, { master = it }, Modifier.weight(1f).padding(start = 6.dp))
                 }
             }
@@ -259,53 +282,109 @@ fun DJStudioScreen(lib: Library) {
 
 @Composable
 private fun Pad(text: String, lit: Boolean, color: Color, modifier: Modifier, tap: () -> Unit) {
-    Box(modifier.height(34.dp).background(if (lit) color else Color(0xFF22222C), MaterialTheme.shapes.small).clickable(onClick = tap), Alignment.Center) {
+    Box(modifier.background(if (lit) color else Color(0xFF22222C), MaterialTheme.shapes.small).clickable(onClick = tap), Alignment.Center) {
         Text(text, fontSize = 10.sp, color = if (lit) Color.Black else Color.White, maxLines = 1)
     }
 }
 
+// Effect buttons stacked on the outer edge of a deck
 @Composable
-private fun DeckView(name: String, d: Deck, color: Color, modifier: Modifier, pick: () -> Unit) {
-    var time by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(Unit) { while (true) withFrameNanos { time = it } }
-    Column(modifier.fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("$name  ${d.song?.title ?: "No track"}", Modifier.weight(1f), color = color, maxLines = 1)
-            Pad("LOAD", false, color, Modifier.width(64.dp), pick)
+private fun FxColumn(d: Deck, color: Color, modifier: Modifier) {
+    Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf("8D", "Echo", "Filter Sweep", "Nightcore", "Flanger", "Stutter", "Slowed+Reverb", "Bass Boost").forEach { n ->
+            Pad(n, n in d.pads, color, Modifier.fillMaxWidth().weight(1f)) { d.toggle(n) }
         }
-        Canvas(Modifier.fillMaxWidth().height(40.dp)) {
-            time.let { _ ->
-                val n = d.fx.wave.size
-                for (i in 0 until n) {
-                    val h = max(2f, d.fx.wave[(d.fx.head + i) % n] * size.height)
-                    val x = i * size.width / n
-                    drawLine(color, Offset(x, (size.height - h) / 2), Offset(x, (size.height + h) / 2), size.width / n * .6f)
-                }
-            }
+    }
+}
+
+// Vertical slider drawn on a canvas, drag or tap to set
+@Composable
+private fun VSlider(value: Float, range: ClosedFloatingPointRange<Float>, color: Color, modifier: Modifier, onChange: (Float) -> Unit) {
+    var h by remember { mutableFloatStateOf(1f) }
+    val latest by rememberUpdatedState(onChange)
+    val frac = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+    fun set(y: Float) {
+        latest(range.start + (1f - (y / h).coerceIn(0f, 1f)) * (range.endInclusive - range.start))
+    }
+    Box(modifier
+        .onSizeChanged { h = it.height.toFloat().coerceAtLeast(1f) }
+        .pointerInput(Unit) { detectTapGestures(onTap = { set(it.y) }) }
+        .pointerInput(Unit) { detectVerticalDragGestures(onVerticalDrag = { change, _ -> set(change.position.y) }) }
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val x = size.width / 2
+            drawLine(Color(0xFF3A3A48), Offset(x, 0f), Offset(x, size.height), 6.dp.toPx(), StrokeCap.Round)
+            drawLine(color, Offset(x, size.height), Offset(x, size.height * (1 - frac)), 6.dp.toPx(), StrokeCap.Round)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Pad(if (d.playing) "PAUSE" else "PLAY", d.playing, color, Modifier.weight(1f)) { if (d.playing) d.player.pause() else d.player.play() }
-            Pad("CUE", false, color, Modifier.weight(1f)) { d.player.pause(); d.player.seekTo(0) }
-            Pad("LOOP 4s", d.loop != null, color, Modifier.weight(1f)) { d.loop = if (d.loop == null) d.player.currentPosition else null }
-            Pad("BACKSPIN", false, color, Modifier.weight(1f)) { d.fx.spin = true }
-        }
-        listOf(listOf("8D", "Echo", "Filter Sweep", "Nightcore"), listOf("Flanger", "Stutter", "Slowed+Reverb", "Bass Boost")).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                row.forEach { Pad(it, it in d.pads, color, Modifier.weight(1f)) { d.toggle(it) } }
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    }
+}
+
+@Composable
+private fun EqGroup(name: String, d: Deck, color: Color, modifier: Modifier) {
+    Column(modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(name, color = color, fontSize = 12.sp)
+        Row(Modifier.weight(1f)) {
             listOf("Bass", "Mid", "Treble").forEachIndexed { i, label ->
-                Column(Modifier.weight(1f)) {
-                    Text(label, fontSize = 10.sp)
-                    Slider(d.eq[i], { v ->
+                Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    VSlider(d.eq[i], 0f..2f, color, Modifier.weight(1f).fillMaxWidth()) { v ->
                         d.eq = d.eq.toMutableList().also { it[i] = v }
                         d.fx.bass = d.eq[0]; d.fx.mid = d.eq[1]; d.fx.treble = d.eq[2]
-                    }, Modifier.height(24.dp), valueRange = 0f..2f)
+                    }
+                    Text(label, fontSize = 9.sp)
                 }
             }
         }
-        Text("Speed ${(d.speed * 100).roundToInt()}%", fontSize = 10.sp)
-        Slider(d.speed, { d.speed = it; d.tempo() }, Modifier.height(24.dp), valueRange = .7f..1.3f)
+    }
+}
+
+@Composable
+private fun DeckColumn(name: String, d: Deck, color: Color, modifier: Modifier, pick: () -> Unit) {
+    var pos by remember { mutableLongStateOf(0L) }
+    var drag by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(Unit) { while (true) withFrameNanos { pos = d.player.currentPosition } }
+    val dur = if (d.player.duration > 0) d.player.duration else 1L
+    Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("$name  ${d.song?.title ?: "No track"}", color = color, maxLines = 1, fontSize = 15.sp)
+                Text(d.song?.artist ?: "Tap LOAD to pick a song", color = Color.Gray, maxLines = 1, fontSize = 11.sp)
+            }
+            Pad("LOAD", false, color, Modifier.height(36.dp).width(64.dp), pick)
+        }
+        Canvas(Modifier.fillMaxWidth().height(36.dp)) {
+            if (pos < 0) return@Canvas
+            val n = d.fx.wave.size
+            for (i in 0 until n) {
+                val hgt = max(2f, d.fx.wave[(d.fx.head + i) % n] * size.height)
+                val x = i * size.width / n
+                drawLine(color, Offset(x, (size.height - hgt) / 2), Offset(x, (size.height + hgt) / 2), size.width / n * .6f)
+            }
+        }
+        // Drag to move through the song
+        Slider(
+            value = drag ?: (pos.toFloat() / dur).coerceIn(0f, 1f),
+            onValueChange = { drag = it },
+            onValueChangeFinished = { drag?.let { d.player.seekTo((it * dur).toLong()) }; drag = null },
+            colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text("${clock(pos)} / ${clock(dur)}", fontSize = 10.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Pad(if (d.playing) "PAUSE" else "PLAY", d.playing, color, Modifier.weight(1f).height(38.dp)) { if (d.playing) d.player.pause() else d.player.play() }
+            Pad("CUE", false, color, Modifier.weight(1f).height(38.dp)) { d.player.pause(); d.player.seekTo(0) }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Pad("LOOP 4s", d.loop != null, color, Modifier.weight(1f).height(38.dp)) { d.loop = if (d.loop == null) d.player.currentPosition else null }
+            Pad("BACKSPIN", false, color, Modifier.weight(1f).height(38.dp)) { d.fx.spin = true }
+        }
+        // Each track has its own volume
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Vol", fontSize = 10.sp, modifier = Modifier.width(30.dp))
+            Slider(d.level, { d.level = it }, Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${(d.speed * 100).roundToInt()}%", fontSize = 10.sp, modifier = Modifier.width(30.dp))
+            Slider(d.speed, { d.speed = it; d.tempo() }, Modifier.weight(1f), valueRange = .7f..1.3f, colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color))
+        }
     }
 }
