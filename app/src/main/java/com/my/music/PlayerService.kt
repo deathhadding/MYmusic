@@ -1,6 +1,9 @@
 package com.my.music
 
 import android.content.Context
+import android.media.audiofx.EnvironmentalReverb
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -75,6 +78,14 @@ class PlayerService : MediaLibraryService() {
     }
     private var cache: Library? = null
     private var stamp = 0L
+    private var reverbFx: EnvironmentalReverb? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val applyReverb = object : Runnable {
+        override fun run() {
+            reverbFx?.let { it.reverbLevel = (Reverb.level * 2000).toInt().toShort(); it.enabled = Reverb.level > 0.01f }
+            handler.postDelayed(this, 200)
+        }
+    }
 
     private fun library(): Library {
         val time = File(filesDir, "library2.json").lastModified()
@@ -165,11 +176,15 @@ class PlayerService : MediaLibraryService() {
             }
         })
         session = MediaLibrarySession.Builder(this, player, callback).build()
+        reverbFx = runCatching { EnvironmentalReverb(0, player.audioSessionId).apply { decayTime = 2000; enabled = true } }.getOrNull()
+        handler.post(applyReverb)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        reverbFx?.release()
         handler.removeCallbacks(fader)
         exo = null
         session?.run { player.release(); release() }
@@ -223,3 +238,6 @@ class BeatRenderers(context: Context) : DefaultRenderersFactory(context) {
             }
         }))).build()
 }
+
+// Reverb amount for the normal player, 0 to 1 (set by the full-screen player)
+object Reverb { @Volatile var level = 0f }

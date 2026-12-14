@@ -6,6 +6,12 @@ import android.content.pm.ActivityInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.view.WindowManager
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import android.view.ViewGroup
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -62,7 +68,8 @@ class DjFx : BaseAudioProcessor() {
     private var top = FloatArray(2)
     private var sweep = FloatArray(2)
     private var frame = 0L
-    private var spinLeft = 0
+    @Volatile var spinLeft = 0
+    @Volatile var reverb = 0f
     private var spinBack = 0f
     private var stutter = 0
     private var stutterStart = 0L
@@ -124,13 +131,14 @@ class DjFx : BaseAudioProcessor() {
                 val tail = echo[e]
                 echo[e] = if ("Echo" in fx) x + tail * .45f else 0f
                 if ("Echo" in fx) x += tail * .5f
-                if ("Slowed+Reverb" in fx) {
+                val wet = max(if ("Slowed+Reverb" in fx) .25f else 0f, reverb)
+                if (wet > 0f) {
                     val i = ((frame % (comb1.size / ch)) * ch + c).toInt()
                     val j = ((frame % (comb2.size / ch)) * ch + c).toInt()
                     val r = comb1[i] + comb2[j]
                     comb1[i] = x * .5f + comb1[i] * .7f
                     comb2[j] = x * .5f + comb2[j] * .65f
-                    x = x * .75f + r * .25f
+                    x = x * (1 - wet) + r * wet
                 }
                 if ("8D" in fx && ch == 2) x *= if (c == 0) 1f - max(0f, pan) * .9f else 1f + min(0f, pan) * .9f
                 loud = max(loud, abs(x))
@@ -157,6 +165,8 @@ class Deck(context: Context) {
     var pads by mutableStateOf(setOf<String>())
     var eq by mutableStateOf(listOf(1f, 1f, 1f))
     var loop by mutableStateOf<Long?>(null)
+    var reverb by mutableFloatStateOf(0f)
+    var stopAfterSpin = false
 
     init {
         player.addListener(object : Player.Listener {
@@ -211,7 +221,10 @@ fun DJStudioScreen(lib: Library) {
     }
     LaunchedEffect(Unit) {
         while (true) {
-            for (d in listOf(a, b)) d.loop?.let { if (d.player.currentPosition > it + 4000) d.player.seekTo(it) }
+            for (d in listOf(a, b)) {
+                d.loop?.let { if (d.player.currentPosition > it + 4000) d.player.seekTo(it) }
+                if (d.stopAfterSpin && d.fx.spinLeft <= 0) { d.player.pause(); d.stopAfterSpin = false }
+            }
             delay(30)
         }
     }
@@ -237,6 +250,7 @@ fun DJStudioScreen(lib: Library) {
         SideEffect {
             val window = (view.parent as DialogWindowProvider).window
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            window.attributes = window.attributes.also { it.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
             WindowCompat.getInsetsController(window, view).apply {
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 hide(WindowInsetsCompat.Type.systemBars())
@@ -253,7 +267,7 @@ fun DJStudioScreen(lib: Library) {
                 LazyColumn {
                     items(found) { s -> Text("${s.title}  •  ${s.artist}", Modifier.fillMaxWidth().clickable { choosing.load(s); picking = null }.padding(12.dp), maxLines = 1) }
                 }
-            } else Column(Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            } else Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FxColumn(a, cyan, Modifier.width(92.dp))
                     DeckColumn("A", a, cyan, Modifier.weight(1f)) { picking = a }
@@ -351,7 +365,10 @@ private fun DeckColumn(name: String, d: Deck, color: Color, modifier: Modifier, 
             }
             Pad("LOAD", false, color, Modifier.height(36.dp).width(64.dp), pick)
         }
-        Canvas(Modifier.fillMaxWidth().height(36.dp)) {
+        // Drag the waveform left or right to scroll through the song
+        Canvas(Modifier.fillMaxWidth().height(36.dp).pointerInput(d) {
+            detectHorizontalDragGestures(onHorizontalDrag = { _, dx -> d.player.seekTo(max(0L, d.player.currentPosition + (dx * 25f).toLong())) })
+        }) {
             if (pos < 0) return@Canvas
             val n = d.fx.wave.size
             for (i in 0 until n) {
@@ -370,7 +387,7 @@ private fun DeckColumn(name: String, d: Deck, color: Color, modifier: Modifier, 
         )
         Text("${clock(pos)} / ${clock(dur)}", fontSize = 10.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Pad(if (d.playing) "PAUSE" else "PLAY", d.playing, color, Modifier.weight(1f).height(38.dp)) { if (d.playing) d.player.pause() else d.player.play() }
+            Pad(if (d.playing) "PAUSE" else "PLAY", d.playing, color, Modifier.weight(1f).height(38.dp)) { if (d.playing) { if (d.fx.spinLeft > 0) d.stopAfterSpin = true else d.player.pause() } else { d.stopAfterSpin = false; d.player.play() } }
             Pad("CUE", false, color, Modifier.weight(1f).height(38.dp)) { d.player.pause(); d.player.seekTo(0) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -381,6 +398,10 @@ private fun DeckColumn(name: String, d: Deck, color: Color, modifier: Modifier, 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Vol", fontSize = 10.sp, modifier = Modifier.width(30.dp))
             Slider(d.level, { d.level = it }, Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Rev ${(d.reverb * 100).roundToInt()}%", fontSize = 10.sp, modifier = Modifier.width(56.dp))
+            Slider(d.reverb, { d.reverb = it; d.fx.reverb = it }, Modifier.weight(1f), colors = SliderDefaults.colors(thumbColor = color, activeTrackColor = color))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${(d.speed * 100).roundToInt()}%", fontSize = 10.sp, modifier = Modifier.width(30.dp))

@@ -268,6 +268,9 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
             TextButton({ c.seekToNext() }) { Text("\u23ED\uFE0E", fontSize = 32.sp) }
             TextButton({ c.seekForward(); tick++ }) { Text("+15s") }
         }
+        var rv by remember { mutableFloatStateOf(Reverb.level) }
+        Text("Reverb ${Math.round(rv * 100)}%")
+        Slider(rv, { rv = it; Reverb.level = it }, valueRange = 0f..1f)
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
             FilterChip(shuffle, { c.shuffleModeEnabled = !shuffle; tick++ }, { Text("Shuffle") })
             FilterChip(repeat != Player.REPEAT_MODE_OFF, { c.repeatMode = (repeat + 1) % 3; tick++ },
@@ -358,6 +361,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 Art(lib.uri(current).toString(), Modifier.size(48.dp), 120)
                 Text(current.title, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1)
                 TextButton({ if (p.isPlaying) p.pause() else p.play(); tick++ }) { Text(if (playingNow) "\u275A\u275A" else "\u25B6\uFE0E", fontSize = 22.sp) }
+                TextButton({ p.seekToPrevious() }) { Text("\u23EE\uFE0E", fontSize = 22.sp) }
                 TextButton({ p.seekToNext() }) { Text("\u23ED\uFE0E", fontSize = 22.sp) }
             }
         }
