@@ -199,6 +199,9 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
     var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var selecting by remember { mutableStateOf(false) }
+    val picked = remember { mutableStateListOf<String>() }
+    var bulkAdd by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf<Song?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -334,11 +337,19 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 }
                 if (shown.isEmpty()) Text("Nothing found.", Modifier.padding(16.dp))
                 val gone = if (page == "Playlists") lib.missing[tab].orEmpty() else emptyList()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ selecting = !selecting; picked.clear() }) { Text(if (selecting) "Cancel" else "Select") }
+                    if (selecting) {
+                        TextButton({ picked.clear(); picked.addAll(shown.map { it.file }) }) { Text("Select all") }
+                        Text("${picked.size} selected", Modifier.weight(1f))
+                        Button({ bulkAdd = true }, enabled = picked.isNotEmpty()) { Text("Add to playlist") }
+                    }
+                }
                 LazyColumn {
                     items(shown.size, key = { shown[it].file }) { i ->
                         val s = shown[i]
                         ListItem(
-                            leadingContent = { Art(lib.uri(s).toString(), Modifier.size(52.dp), 120) },
+                            leadingContent = { Row(verticalAlignment = Alignment.CenterVertically) { if (selecting) Checkbox(checked = s.file in picked, onCheckedChange = null); Art(lib.uri(s).toString(), Modifier.size(52.dp), 120) } },
                             headlineContent = { Text(s.title, maxLines = 1, color = if (s.file == current?.file) MaterialTheme.colorScheme.primary else Color.Unspecified) },
                             supportingContent = { Text(s.artist, maxLines = 1) },
                             trailingContent = {
@@ -347,7 +358,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                                     TextButton({ adding = s }) { Text("+", fontSize = 22.sp) }
                                 }
                             },
-                            modifier = Modifier.clickable { play(i) })
+                            modifier = Modifier.clickable { if (selecting) { if (s.file in picked) picked.remove(s.file) else picked.add(s.file) } else play(i) })
                     }
                     if (gone.isNotEmpty()) {
                         item { Text("Missing songs (${gone.size})", fontSize = 20.sp, modifier = Modifier.padding(12.dp)) }
@@ -394,6 +405,31 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
         }
     }
     }
+
+    if (bulkAdd) AlertDialog(
+        onDismissRequest = { bulkAdd = false },
+        title = { Text("Add ${picked.size} songs") },
+        text = {
+            Column {
+                LazyColumn(Modifier.heightIn(max = 250.dp)) {
+                    items(lib.playlists.keys.toList()) { n ->
+                        TextButton({
+                            lib.playlists = lib.playlists + (n to (lib.playlists[n].orEmpty() + picked).distinct())
+                            lib.save(); picked.clear(); selecting = false; bulkAdd = false; version++
+                        }) { Text(n) }
+                    }
+                }
+                OutlinedTextField(newName, { newName = it }, label = { Text("New playlist") })
+            }
+        },
+        confirmButton = {
+            TextButton({
+                if (newName.isNotBlank() && newName != "All") {
+                    lib.playlists = lib.playlists + (newName to picked.toList().distinct())
+                    lib.save(); picked.clear(); selecting = false; bulkAdd = false; newName = ""; version++
+                }
+            }) { Text("Create") }
+        })
 
     adding?.let { song ->
         fun add(name: String) {
