@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -210,6 +211,8 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
     var bulkAdd by remember { mutableStateOf(false) }
     var libKind by remember { mutableStateOf("Playlists") }
     var openName by remember { mutableStateOf<String?>(null) }
+    var searchText by remember { mutableStateOf("") }
+    var recent by remember { mutableStateOf(prefs.getString("recent", "").orEmpty().split("|").filter { it.isNotBlank() }) }
     var adding by remember { mutableStateOf<Song?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -248,6 +251,18 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
         search(base, query)
     }
 
+    fun playList(list: List<Song>, start: Int) {
+        p ?: return
+        p.setMediaItems(list.map {
+            MediaItem.Builder().setMediaId(it.file)
+                .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(lib.uri(it)).build())
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).build())
+                .build()
+        }, start, 0L)
+        p.prepare()
+        p.play()
+    }
+
     fun play(start: Int) {
         p ?: return
         val from = (start - 100).coerceAtLeast(0)
@@ -269,6 +284,8 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
         val shuffle = c.shuffleModeEnabled
         val repeat = c.repeatMode
         var rv by remember { mutableFloatStateOf(Reverb.level) }
+        var slowed by remember { mutableStateOf(c.playbackParameters.speed < 1f) }
+        var bassOn by remember { mutableStateOf(Bass.level > 0f) }
         Slider(now.toFloat().coerceIn(0f, length.toFloat()), { c.seekTo(it.toLong()); tick++ }, Modifier.fillMaxWidth(), valueRange = 0f..length.toFloat(),
             colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary, activeTrackColor = MaterialTheme.colorScheme.primary))
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(time(now), fontSize = 12.sp); Text(time(length), fontSize = 12.sp) }
@@ -288,6 +305,12 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text("Reverb"); Text("${Math.round(rv * 100)}%") }
                 Slider(rv, { rv = it; Reverb.level = it }, valueRange = 0f..1f)
             }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+            FilterChip(slowed, { slowed = !slowed; c.setPlaybackParameters(PlaybackParameters(if (slowed) .85f else 1f)) }, { Text("Slowed") })
+            FilterChip(rv > 0f, { rv = if (rv > 0f) 0f else .5f; Reverb.level = rv }, { Text("Reverb") })
+            FilterChip(bassOn, { bassOn = !bassOn; Bass.level = if (bassOn) .6f else 0f }, { Text("Bass boost") })
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
@@ -333,6 +356,14 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 Picker("Accent colour", accent) { look(it, back) }
                 Picker("Background colour", back) { look(accent, it) }
             } else if (page == "DJ Studio") {
+            } else if (page == "Search") {
+                SearchView(lib, recent, searchText, { searchText = it }) { list, i ->
+                    if (searchText.isNotBlank()) {
+                        recent = (listOf(searchText) + recent).distinct().take(8)
+                        prefs.edit().putString("recent", recent.joinToString("|")).apply()
+                    }
+                    playList(list, i)
+                }
             } else if (page == "Playlists" && openName == null) {
                 LibraryView(lib, version, libKind, { libKind = it }) { name -> openName = name; tab = name }
             } else {
@@ -385,7 +416,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
             }
         }
         NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-            listOf("Songs" to "\u266B", "For You" to "\u2605", "Playlists" to "\u2630", "DJ Studio" to "\uD83C\uDFA7", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
+            listOf("Songs" to "\u266B", "Search" to "\u2315", "For You" to "\u2605", "Playlists" to "\u2630", "DJ Studio" to "\uD83C\uDFA7", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
                 NavigationBarItem(page == name, {
                     page = name
                     openName = null
@@ -502,6 +533,41 @@ fun LibraryView(lib: Library, version: Int, kind: String, onKind: (String) -> Un
                     }
                 }
             }
+        }
+    }
+}
+
+// Search page: type to find songs, or pick from recent searches and recommendations
+@Composable
+fun SearchView(lib: Library, recent: List<String>, text: String, onText: (String) -> Unit, onPlay: (List<Song>, Int) -> Unit) {
+    val recommended = remember(lib.songs.size) { lib.songs.shuffled().take(8) }
+    val results = remember(text, lib.songs.size) { if (text.isBlank()) emptyList() else search(lib.songs, text) }
+    Column(Modifier.fillMaxSize()) {
+        Text("Search", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
+        OutlinedTextField(text, onText, Modifier.fillMaxWidth(), label = { Text("Songs or artists") }, singleLine = true)
+        LazyColumn(Modifier.weight(1f)) {
+            if (text.isBlank()) {
+                item { Text("Recent searches", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)) }
+                if (recent.isEmpty()) item { Text("Nothing yet", color = Color(0xFF9A9AA8), fontSize = 13.sp) }
+                items(recent) { r ->
+                    Text(r, Modifier.fillMaxWidth().clickable { onText(r) }.padding(vertical = 8.dp), fontSize = 15.sp)
+                }
+                item { Text("Recommended", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)) }
+                items(recommended.size) { i -> SongRow(lib, recommended[i]) { onPlay(recommended, i) } }
+            } else {
+                items(results.size) { i -> SongRow(lib, results[i]) { onPlay(results, i) } }
+            }
+        }
+    }
+}
+
+@Composable
+fun SongRow(lib: Library, s: Song, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Art(lib.uri(s).toString(), Modifier.size(52.dp), 120)
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(s.title, maxLines = 1)
+            Text(s.artist, maxLines = 1, fontSize = 13.sp, color = Color(0xFF9A9AA8))
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.my.music
 
 import android.content.Context
+import android.media.audiofx.BassBoost
 import android.media.audiofx.EnvironmentalReverb
 import android.os.Handler
 import android.os.Looper
@@ -77,9 +78,11 @@ class PlayerService : MediaLibraryService() {
     private var cache: Library? = null
     private var stamp = 0L
     private var reverbFx: EnvironmentalReverb? = null
+    private var bassFx: BassBoost? = null
     private val applyReverb = object : Runnable {
         override fun run() {
             reverbFx?.let { it.reverbLevel = (Reverb.level * 2000).toInt().toShort(); it.enabled = Reverb.level > 0.01f }
+            bassFx?.let { it.strength = (Bass.level * 1000).toInt().toShort(); it.enabled = Bass.level > 0.01f }
             handler.postDelayed(this, 200)
         }
     }
@@ -174,6 +177,7 @@ class PlayerService : MediaLibraryService() {
         })
         session = MediaLibrarySession.Builder(this, player, callback).build()
         reverbFx = runCatching { EnvironmentalReverb(0, player.audioSessionId).apply { decayTime = 2000; enabled = true } }.getOrNull()
+        bassFx = runCatching { BassBoost(0, player.audioSessionId).apply { enabled = true } }.getOrNull()
         handler.post(applyReverb)
     }
 
@@ -182,6 +186,7 @@ class PlayerService : MediaLibraryService() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         reverbFx?.release()
+        bassFx?.release()
         handler.removeCallbacks(fader)
         exo = null
         session?.run { player.release(); release() }
@@ -238,3 +243,6 @@ class BeatRenderers(context: Context) : DefaultRenderersFactory(context) {
 
 // Reverb amount for the normal player, 0 to 1 (set by the full-screen player)
 object Reverb { @Volatile var level = 0f }
+
+// Bass boost amount, 0 to 1 (set by the full-screen player)
+object Bass { @Volatile var level = 0f }
