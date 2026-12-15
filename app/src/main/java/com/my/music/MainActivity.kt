@@ -332,7 +332,10 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.safeDrawingPadding()) {
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(page, fontSize = 28.sp, modifier = Modifier.padding(vertical = 8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(page, fontSize = 28.sp, modifier = Modifier.padding(vertical = 8.dp).weight(1f))
+                TextButton({ page = "Settings" }) { Text("\u22EE", fontSize = 26.sp) }
+            }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (page == "Settings") Column(Modifier.verticalScroll(rememberScrollState())) {
                 Button({ folder.launch(null) }) { Text("Import music") }
@@ -368,7 +371,6 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                 LibraryView(lib, version, libKind, { libKind = it }) { name -> openName = name; tab = name }
             } else {
                 if (page == "Playlists") TextButton({ openName = null }) { Text("< Library") }
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
                 if (page == "Playlists") LazyRow {
                     items((lib.playlists.keys.toList() + lib.songs.map { it.artist }.distinct().filter { it != "Unknown artist" }.sorted()).distinct().also { version }) { name ->
                         FilterChip(tab == name, { tab = name }, { Text(name) }, Modifier.padding(end = 6.dp))
@@ -416,12 +418,12 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
             }
         }
         NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
-            listOf("Songs" to "\u266B", "Search" to "\u2315", "For You" to "\u2605", "Playlists" to "\u2630", "DJ Studio" to "\uD83C\uDFA7", "Settings" to "\u2699\uFE0E").forEach { (name, icon) ->
+            listOf("Songs" to "\u266B", "Search" to "\u2315", "For You" to "\u2605", "Playlists" to "\u2630", "DJ Studio" to "\uD83C\uDFA7").forEach { (name, icon) ->
                 NavigationBarItem(page == name, {
                     page = name
                     openName = null
                     tab = if (name == "Playlists") "Liked" else "All"
-                }, { Text(icon, fontSize = 20.sp) }, label = { Text(name) })
+                }, { Text(icon, fontSize = 20.sp) }, label = { Text(name, fontSize = 11.sp, maxLines = 1) })
             }
         }
     }
