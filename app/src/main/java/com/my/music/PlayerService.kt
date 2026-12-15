@@ -82,7 +82,7 @@ class PlayerService : MediaLibraryService() {
     private val applyReverb = object : Runnable {
         override fun run() {
             reverbFx?.let { it.reverbLevel = (Reverb.level * 2000).toInt().toShort(); it.enabled = Reverb.level > 0.01f }
-            bassFx?.let { it.strength = (Bass.level * 1000).toInt().toShort(); it.enabled = Bass.level > 0.01f }
+            bassFx?.let { it.setStrength((Bass.level * 1000).toInt().toShort()); it.enabled = Bass.level > 0.01f }
             handler.postDelayed(this, 200)
         }
     }
