@@ -1,5 +1,6 @@
 package com.my.music
 
+import android.media.MediaPlayer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -7,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -19,6 +21,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -49,18 +52,24 @@ private fun smooth(x: Float): Float {
     return t * t * (3 - 2 * t)
 }
 
-// 1.5 second start animation: triangle zooms in, turns into a gold circle,
-// the circle gets a timeline, then the screen fades into the app
+// 1.8 second start animation with a wind sound: the triangle zooms in,
+// turns into a gold circle, a ring pulses out, a timeline opens, then the app appears
 @Composable
 fun Splash(onDone: () -> Unit) {
+    val context = LocalContext.current
+    val wind: MediaPlayer? = remember { MediaPlayer.create(context, R.raw.wind) }
+    DisposableEffect(Unit) { onDispose { wind?.release() } }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
+        wind?.setVolume(.7f, .7f)
+        wind?.start()
         progress.animateTo(1f, tween(1500, easing = LinearEasing))
         onDone()
     }
     val p = progress.value
     val zoom = .6f + .4f * smooth(p / .25f)
     val morph = smooth((p - .2f) / .35f)
+    val ring = smooth((p - .45f) / .45f)
     val timeline = smooth((p - .6f) / .3f)
     val fade = 1f - smooth((p - .9f) / .1f)
 
@@ -85,6 +94,10 @@ fun Splash(onDone: () -> Unit) {
         if (morph > .2f) {
             drawCircle(Brush.radialGradient(listOf(GoldA, GoldB, GoldC), Offset(cx - s * .05f, cy - s * .05f), s * .2f),
                 radius = s * .2f * morph, center = Offset(cx, cy), alpha = morph)
+        }
+        if (ring > 0f && ring < 1f) {
+            drawCircle(GoldB, radius = s * (.2f + .3f * ring), center = Offset(cx, cy),
+                alpha = (1 - ring) * .8f, style = Stroke(width = 3.dp.toPx()))
         }
         if (timeline > 0f) {
             val y = cy + s * .42f

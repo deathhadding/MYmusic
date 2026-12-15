@@ -19,6 +19,14 @@ import kotlin.math.cos
 import kotlin.math.sin
 import android.media.MediaMetadataRetriever
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.background
+import android.content.Intent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.*
@@ -76,7 +84,7 @@ class MainActivity : ComponentActivity() {
             val base = if (bg.luminance() < .4f) darkColorScheme() else lightColorScheme()
             val scheme = base.copy(primary = a, onPrimary = if (a.luminance() < .4f) Color.White else Color.Black,
                 secondaryContainer = a.copy(alpha = .35f), background = bg, surface = bg)
-            MaterialTheme(scheme) {
+            MaterialTheme(scheme, shapes = Shapes(small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(18.dp), large = RoundedCornerShape(24.dp))) {
                 Surface(Modifier.fillMaxSize()) {
                     if (showSplash) Splash { showSplash = false } else App(lib, player, prefs, accent, back) { x, y ->
                         accent = x
@@ -212,6 +220,15 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
     var libKind by remember { mutableStateOf("Playlists") }
     var openName by remember { mutableStateOf<String?>(null) }
     var searchText by remember { mutableStateOf("") }
+    var coverFor by remember { mutableStateOf<String?>(null) }
+    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val who = coverFor
+        if (uri != null && who != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            prefs.edit().putString("cover:$who", uri.toString()).apply()
+            version++
+        }
+    }
     var recent by remember { mutableStateOf(prefs.getString("recent", "").orEmpty().split("|").filter { it.isNotBlank() }) }
     var adding by remember { mutableStateOf<Song?>(null) }
     var tick by remember { mutableIntStateOf(0) }
@@ -331,7 +348,19 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.safeDrawingPadding()) {
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp).pointerInput(page) {
+            var total = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { total = 0f },
+                onDragEnd = {
+                    val order = listOf("Songs", "Search", "For You", "Playlists")
+                    val i = order.indexOf(page)
+                    if (i >= 0 && total < -120f && i < order.lastIndex) page = order[i + 1]
+                    if (i >= 0 && total > 120f && i > 0) page = order[i - 1]
+                },
+                onHorizontalDrag = { _, d -> total += d }
+            )
+        }) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(page, fontSize = 28.sp, modifier = Modifier.padding(vertical = 8.dp).weight(1f))
                 TextButton({ page = "Settings" }) { Text("\u22EE", fontSize = 26.sp) }
@@ -368,7 +397,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
                     playList(list, i)
                 }
             } else if (page == "Playlists" && openName == null) {
-                LibraryView(lib, version, libKind, { libKind = it }) { name -> openName = name; tab = name }
+                LibraryView(lib, prefs, version, libKind, { libKind = it }, { coverFor = it; pickCover.launch("image/*") }) { name -> openName = name; tab = name }
             } else {
                 if (page == "Playlists") TextButton({ openName = null }) { Text("< Library") }
                 if (page == "Playlists") LazyRow {
@@ -412,8 +441,8 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Art(lib.uri(current).toString(), Modifier.size(48.dp), 120)
                 Text(current.title, Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 1)
-                TextButton({ if (p.isPlaying) p.pause() else p.play(); tick++ }) { Text(if (playingNow) "\u275A\u275A" else "\u25B6\uFE0E", fontSize = 22.sp) }
                 TextButton({ p.seekToPrevious() }) { Text("\u23EE\uFE0E", fontSize = 22.sp) }
+                TextButton({ if (p.isPlaying) p.pause() else p.play(); tick++ }) { Text(if (playingNow) "\u275A\u275A" else "\u25B6\uFE0E", fontSize = 22.sp) }
                 TextButton({ p.seekToNext() }) { Text("\u23ED\uFE0E", fontSize = 22.sp) }
             }
         }
@@ -510,7 +539,7 @@ fun App(lib: Library, p: MediaController?, prefs: SharedPreferences, accent: Int
 
 // Step 1: the Library screen, with chips, square covers and "Playlist • N songs" lines
 @Composable
-fun LibraryView(lib: Library, version: Int, kind: String, onKind: (String) -> Unit, onOpen: (String) -> Unit) {
+fun LibraryView(lib: Library, prefs: SharedPreferences, version: Int, kind: String, onKind: (String) -> Unit, onCover: (String) -> Unit, onOpen: (String) -> Unit) {
     val names = remember(version, kind) {
         if (kind == "Playlists") lib.playlists.keys.toList()
         else lib.songs.map { it.artist }.distinct().filter { it != "Unknown artist" }.sorted()
@@ -518,24 +547,64 @@ fun LibraryView(lib: Library, version: Int, kind: String, onKind: (String) -> Un
     Column(Modifier.fillMaxSize()) {
         Text("Your Library", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Playlists", "Artists").forEach { k ->
-                FilterChip(kind == k, { onKind(k) }, { Text(k) })
-            }
+            listOf("Playlists", "Artists").forEach { k -> FilterChip(kind == k, { onKind(k) }, { Text(k) }) }
         }
         Spacer(Modifier.height(12.dp))
-        LazyColumn {
-            items(names) { name ->
-                val songs = if (kind == "Playlists") lib.playlists[name].orEmpty().mapNotNull { f -> lib.songs.find { it.file == f } }
-                    else lib.songs.filter { it.artist == name }
-                Row(Modifier.fillMaxWidth().clickable { onOpen(name) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Art(if (songs.isNotEmpty()) lib.uri(songs.first()).toString() else "", Modifier.size(56.dp), 120)
-                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                        Text(name, maxLines = 1, fontSize = 16.sp)
-                        Text("${if (kind == "Playlists") "Playlist" else "Artist"} \u2022 ${songs.size} songs", maxLines = 1, fontSize = 13.sp, color = Color(0xFF9A9AA8))
+        if (kind == "Playlists") {
+            LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(names) { name ->
+                    val songs = lib.playlists[name].orEmpty().mapNotNull { f -> lib.songs.find { it.file == f } }
+                    Card(onClick = { onOpen(name) }, modifier = Modifier.fillMaxWidth()) {
+                        CoverBox(prefs, name, songs.firstOrNull()?.let { lib.uri(it).toString() }, Modifier.fillMaxWidth().aspectRatio(1f))
+                        Column(Modifier.padding(10.dp)) {
+                            Text(name, maxLines = 1, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("${songs.size} songs", fontSize = 12.sp, color = Color(0xFF9A9AA8))
+                            TextButton({ onCover(name) }) { Text("Change cover", fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn {
+                items(names) { name ->
+                    val songs = lib.songs.filter { it.artist == name }
+                    Row(Modifier.fillMaxWidth().clickable { onOpen(name) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Art(if (songs.isNotEmpty()) lib.uri(songs.first()).toString() else "", Modifier.size(56.dp), 120)
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                            Text(name, maxLines = 1, fontSize = 16.sp)
+                            Text("Artist \u2022 ${songs.size} songs", maxLines = 1, fontSize = 13.sp, color = Color(0xFF9A9AA8))
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+// Cover: a chosen photo, the gold Late Night cover, or the first song's art
+@Composable
+fun CoverBox(prefs: SharedPreferences, name: String, songUri: String?, modifier: Modifier) {
+    val custom = prefs.getString("cover:$name", null)
+    when {
+        custom != null -> PhotoArt(custom, modifier)
+        name == "Late Night" -> Box(modifier.clip(RoundedCornerShape(12.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFFFFF1C2), Color(0xFFE8C46A), Color(0xFF8A6420)))))
+        else -> Art(songUri ?: "", modifier, 300)
+    }
+}
+
+@Composable
+fun PhotoArt(uri: String, modifier: Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(null, uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { context.contentResolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
+        }
+    }
+    val shown = bitmap
+    Box(modifier.clip(RoundedCornerShape(12.dp)), Alignment.Center) {
+        if (shown != null) Image(shown.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 
